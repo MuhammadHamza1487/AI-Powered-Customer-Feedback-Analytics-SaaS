@@ -7,6 +7,8 @@ charts and exportable reports.
 - **Sentiment:** every review is scored positive, neutral or negative by a RoBERTa transformer.
 - **Keywords and topics:** key phrases per review, and similar reviews grouped into topics.
 - **Dashboard:** sentiment trends, topic and product breakdowns, filters, and review search.
+- **Token usage:** a bar on every page shows how much of the monthly token allowance is used
+  and left.
 - **Exports:** a PDF report and a CSV of analyzed reviews, both respecting the active filters.
 
 ## Run it
@@ -47,6 +49,13 @@ Streamlit dashboard  --HTTP-->  Flask API  -->  NLP pipeline (background worker)
 | Keywords | Candidate phrases ranked by `all-MiniLM-L6-v2` embedding similarity to the review, diversified with maximal marginal relevance |
 | Topics | K-means on review embeddings, cluster count chosen by silhouette score, named using class-based TF-IDF |
 
+## Token usage
+
+Each account can analyze 500,000 tokens per calendar month (UTC). Tokens are the pieces of text the
+sentiment model reads, counted with its own tokenizer, at most 256 per review. Failed analyses are
+not charged, and deleting a dataset does not refund its tokens. An analysis that does not fit in the
+remaining allowance is rejected. Change the allowance with `MONTHLY_TOKEN_LIMIT`.
+
 ## API
 
 Send `Authorization: Bearer <token>` with everything except health, register and login.
@@ -57,6 +66,7 @@ Send `Authorization: Bearer <token>` with everything except health, register and
 | POST | `/api/auth/register` | JSON `email`, `company`, `password`; returns a token |
 | POST | `/api/auth/login` | JSON `email`, `password`; returns a token |
 | POST | `/api/auth/logout` | Revoke the token |
+| GET | `/api/usage` | Tokens used, left, limit and reset date |
 | POST | `/api/analyze` | JSON `texts` (1 to 50); immediate results, not stored |
 | GET, POST | `/api/datasets` | List datasets, or upload a `file` (optional `name`, `text_column`, `date_column`, `rating_column`, `product_column`) |
 | GET, DELETE | `/api/datasets/<id>` | Status and progress, or delete |
@@ -70,7 +80,7 @@ The last four accept the filters `start`, `end`, `product`, `sentiment` and `top
 ## Settings
 
 Environment variables: `API_PORT` (5000), `DASHBOARD_PORT` (8501), `FEEDBACK_DB`
-(`data/feedback.db`), `MAX_REVIEWS` (5000), `SENTIMENT_MODEL`, `EMBEDDING_MODEL`. See
+(`data/feedback.db`), `MAX_REVIEWS` (5000), `MONTHLY_TOKEN_LIMIT` (500000), `SENTIMENT_MODEL`, `EMBEDDING_MODEL`. See
 `feedback_analytics/config.py` for the full list.
 
 ## Tests

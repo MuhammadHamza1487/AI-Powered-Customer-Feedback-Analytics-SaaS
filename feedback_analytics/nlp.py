@@ -128,6 +128,9 @@ def _name_clusters(texts, assignment) -> dict:
     return names
 
 
+MAX_MODEL_TOKENS = 256  # longer reviews are truncated
+
+
 class NLPEngine:
     """Loads models on first use. Inference is serialised with a lock."""
 
@@ -162,6 +165,13 @@ class NLPEngine:
         for start in range(0, len(order), size):
             yield order[start:start + size]
 
+    def count_tokens(self, texts: list[str]) -> int:
+        """Tokens the sentiment model reads for these texts, after truncation."""
+        self._load()
+        with self._lock:
+            encoded = self._sent_tok(texts, truncation=True, max_length=MAX_MODEL_TOKENS)
+        return sum(len(ids) for ids in encoded["input_ids"])
+
     def sentiment(self, texts: list[str], on_batch=None) -> np.ndarray:
         """Probabilities, one row per text, columns in LABELS order."""
         import torch
@@ -171,7 +181,7 @@ class NLPEngine:
         for batch in self._batches(texts, 16):
             with self._lock, torch.inference_mode():
                 inputs = self._sent_tok([texts[i] for i in batch], padding=True,
-                                        truncation=True, max_length=256,
+                                        truncation=True, max_length=MAX_MODEL_TOKENS,
                                         return_tensors="pt")
                 probs = self._sent_model(**inputs).logits.softmax(-1).numpy()
             result[batch] = probs[:, self._label_order]
@@ -189,7 +199,7 @@ class NLPEngine:
         for batch in self._batches(texts, 64):
             with self._lock, torch.inference_mode():
                 inputs = self._emb_tok([texts[i] for i in batch], padding=True,
-                                       truncation=True, max_length=256,
+                                       truncation=True, max_length=MAX_MODEL_TOKENS,
                                        return_tensors="pt")
                 hidden = self._emb_model(**inputs).last_hidden_state
                 mask = inputs["attention_mask"].unsqueeze(-1).float()

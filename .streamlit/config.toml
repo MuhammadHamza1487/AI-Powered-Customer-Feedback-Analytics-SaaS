@@ -1,7 +1,28 @@
 [theme]
 base = "light"
-primaryColor = "#2370cd"
-textColor = "#191919"
+primaryColor = "#2563eb"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f3f6fb"
+textColor = "#0f172a"
+borderColor = "#dde3ec"
+linkColor = "#1d4ed8"
+font = "'Segoe UI', system-ui, sans-serif"
+baseRadius = "10px"
+headingFontSizes = ["30px", "22px", "18px", "16px", "14px", "12px"]
+headingFontWeights = [700, 600, 600, 600, 600, 600]
+metricValueFontSize = "1.9rem"
+metricValueFontWeight = 700
+paddingTop = "1.5rem"
+
+[theme.sidebar]
+backgroundColor = "#0f172a"
+secondaryBackgroundColor = "#1e293b"
+codeBackgroundColor = "#1e293b"
+codeTextColor = "#f8fafc"
+textColor = "#f1f5f9"
+borderColor = "#334155"
+primaryColor = "#3b82f6"
+linkColor = "#93c5fd"
 
 [server]
 maxUploadSize = 10

@@ -36,4 +36,6 @@ def test_real_models():
     assert any("camera" in k for k in results[0]["keywords"])
     assert any("delivery" in k or "parcel" in k for k in results[1]["keywords"])
     assert progress == sorted(progress) and progress[-1] == 1.0
+    assert engine.count_tokens(["Hello"]) < engine.count_tokens(["Hello there, friend"])
+    assert engine.count_tokens(["word " * 2000]) == 256  # truncated
     assert engine.analyze(["👍"])[0]["keywords"] == []  # no words at all

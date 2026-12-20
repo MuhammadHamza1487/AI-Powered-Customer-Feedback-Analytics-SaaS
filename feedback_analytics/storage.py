@@ -31,7 +31,14 @@ CREATE TABLE IF NOT EXISTS datasets (
     review_count INTEGER NOT NULL,
     skipped INTEGER NOT NULL,
     error TEXT,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    tokens_used INTEGER
+);
+CREATE TABLE IF NOT EXISTS token_usage (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    month TEXT NOT NULL,           -- YYYY-MM, UTC
+    tokens INTEGER NOT NULL,
+    PRIMARY KEY (user_id, month)
 );
 CREATE TABLE IF NOT EXISTS reviews (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -59,6 +66,10 @@ class Storage:
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         with self._db() as db:
             db.executescript(SCHEMA)
+            # Databases created before token tracking lack this column.
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(datasets)")}
+            if "tokens_used" not in columns:
+                db.execute("ALTER TABLE datasets ADD COLUMN tokens_used INTEGER")
             # Jobs live in this process, so any left over were interrupted.
             db.execute("UPDATE datasets SET status='failed', "
                        "error='Interrupted by a server restart. Upload the file again.' "
@@ -114,6 +125,23 @@ class Storage:
         with self._db() as db:
             db.execute("DELETE FROM tokens WHERE token_hash=?", (_hash(token),))
 
+    # --- token usage ----------------------------------------------------
+    def tokens_this_month(self, user_id) -> int:
+        with self._db() as db:
+            row = db.execute("SELECT tokens FROM token_usage WHERE user_id=? AND month=?",
+                             (user_id, f"{_now():%Y-%m}")).fetchone()
+        return row["tokens"] if row else 0
+
+    def add_tokens(self, user_id, tokens):
+        with self._db() as db:
+            self._add_tokens(db, user_id, tokens)
+
+    @staticmethod
+    def _add_tokens(db, user_id, tokens):
+        db.execute("INSERT INTO token_usage VALUES (?,?,?) ON CONFLICT(user_id, month) "
+                   "DO UPDATE SET tokens = tokens + excluded.tokens",
+                   (user_id, f"{_now():%Y-%m}", tokens))
+
     # --- datasets -------------------------------------------------------
     def create_dataset(self, user_id, name, reviews, skipped) -> dict:
         with self._db() as db:
@@ -161,15 +189,18 @@ class Storage:
             return [tuple(r) for r in db.execute(
                 "SELECT id, text FROM reviews WHERE dataset_id=? ORDER BY id", (dataset_id,))]
 
-    def save_results(self, dataset_id, ids, results):
+    def save_results(self, user_id, dataset_id, ids, results, tokens):
+        """Store the results and charge the tokens together, so failures cost nothing."""
         with self._db() as db:
+            self._add_tokens(db, user_id, tokens)
             db.executemany(
                 "UPDATE reviews SET sentiment=?, score=?, confidence=?, topic=?, keywords=? "
                 "WHERE id=?",
                 [(r["sentiment"], r["score"], r["confidence"], r["topic"],
                   json.dumps(r["keywords"], ensure_ascii=False), i)
                  for i, r in zip(ids, results)])
-            db.execute("UPDATE datasets SET status='ready', progress=1 WHERE id=?", (dataset_id,))
+            db.execute("UPDATE datasets SET status='ready', progress=1, tokens_used=? WHERE id=?",
+                       (tokens, dataset_id))
 
     def get_reviews(self, dataset_id, start=None, end=None, product=None,
                     sentiment=None, topic=None) -> list[dict]:

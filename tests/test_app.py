@@ -1,10 +1,12 @@
 """API, ingestion, insight and report tests, using a fake NLP engine."""
 import io
+import sqlite3
 import time
 
 import pandas as pd
 import pytest
 
+from feedback_analytics import config
 from feedback_analytics.api import create_app
 from feedback_analytics.ingest import IngestError, detect_columns, extract_reviews, read_table
 from feedback_analytics.insights import build_insights
@@ -20,6 +22,9 @@ CSV = ("date,product,rating,review\n"
 
 class FakeEngine:
     fail = False
+
+    def count_tokens(self, texts):
+        return sum(len(text.split()) for text in texts)
 
     def analyze(self, texts, progress=None):
         if self.fail:
@@ -170,6 +175,62 @@ def test_restart_marks_interrupted_jobs(tmp_path):
     review = {"text": "hi", "date": None, "rating": None, "product": None}
     dataset = store.create_dataset(user["id"], "d", [review], 0)
     assert Storage(tmp_path / "x.db").get_dataset(user["id"], dataset["id"])["status"] == "failed"
+
+
+# --- token usage
+def usage(client, auth):
+    return client.get("/api/usage", headers=auth).json["usage"]
+
+
+def test_tokens_are_counted_per_account(client, monkeypatch):
+    monkeypatch.setattr(config, "MONTHLY_TOKEN_LIMIT", 100)
+    auth, other = sign_up(client), sign_up(client, "b@example.com")
+    assert client.get("/api/usage").status_code == 401
+    dataset = wait(client, auth, upload(client, auth).json["dataset"]["id"])
+    assert dataset["tokens_used"] == 6
+    body = client.post("/api/analyze", headers=auth, json={"texts": ["Great stuff"]}).json
+    assert body["tokens_used"] == 2
+    result = usage(client, auth)
+    assert (result["used"], result["remaining"], result["limit"]) == (8, 92, 100)
+    assert result["resets_on"].endswith("-01")
+    client.delete(f"/api/datasets/{dataset['id']}", headers=auth)
+    assert usage(client, auth)["used"] == 8  # deleting data does not refund tokens
+    assert usage(client, other)["used"] == 0
+
+
+def test_token_limit_is_enforced(client, monkeypatch):
+    monkeypatch.setattr(config, "MONTHLY_TOKEN_LIMIT", 5)
+    auth = sign_up(client)
+    dataset = wait(client, auth, upload(client, auth).json["dataset"]["id"])  # needs 6
+    assert dataset["status"] == "failed" and "needs 6" in dataset["error"]
+    assert usage(client, auth)["used"] == 0
+    post = lambda text: client.post("/api/analyze", headers=auth, json={"texts": [text]})
+    assert post("one two three four five six").status_code == 429
+    assert post("one two three four five").status_code == 200
+    assert usage(client, auth)["remaining"] == 0
+    assert upload(client, auth).status_code == 429
+
+
+def test_failed_analysis_is_not_charged(client, engine):
+    engine.fail = True
+    auth = sign_up(client)
+    wait(client, auth, upload(client, auth).json["dataset"]["id"])
+    assert usage(client, auth)["used"] == 0
+
+
+def test_old_database_is_migrated(tmp_path):
+    path = tmp_path / "old.db"
+    Storage(path)
+    db = sqlite3.connect(path)
+    db.execute("ALTER TABLE datasets DROP COLUMN tokens_used")
+    db.execute("DROP TABLE token_usage")
+    db.commit()
+    db.close()
+    store = Storage(path)
+    user = store.create_user("a@b.co", "A", "password1")
+    review = {"text": "hi", "date": None, "rating": None, "product": None}
+    assert store.create_dataset(user["id"], "d", [review], 0)["tokens_used"] is None
+    assert store.tokens_this_month(user["id"]) == 0
 
 
 # --- ingestion

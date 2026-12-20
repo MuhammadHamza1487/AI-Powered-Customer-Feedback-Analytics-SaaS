@@ -19,4 +19,6 @@ EMBEDDING_MODEL = os.getenv(
 
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "10"))
 MAX_REVIEWS = int(os.getenv("MAX_REVIEWS", "5000"))
-TOKEN_DAYS = int(os.getenv("TOKEN_DAYS", "7"))
+TOKEN_DAYS = int(os.getenv("TOKEN_DAYS", "7"))  # how long a sign-in lasts
+# Review tokens each account may analyze per calendar month (UTC).
+MONTHLY_TOKEN_LIMIT = int(os.getenv("MONTHLY_TOKEN_LIMIT", "500000"))

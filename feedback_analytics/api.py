@@ -2,14 +2,14 @@
 import logging
 import re
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from functools import wraps
 
 from flask import Flask, Response, g, jsonify, request
 from werkzeug.exceptions import HTTPException
 
 from . import config, reports
-from .ingest import FIELDS, IngestError, extract_reviews, read_table
+from .ingest import FIELDS, MAX_TEXT_CHARS, IngestError, extract_reviews, read_table
 from .insights import SENTIMENTS, build_insights
 from .nlp import NLPEngine
 from .storage import Storage
@@ -33,15 +33,35 @@ def create_app(db_path=None, engine=None) -> Flask:
     jobs = ThreadPoolExecutor(max_workers=1, thread_name_prefix="analysis")
 
     # --- helpers --------------------------------------------------------
-    def run_analysis(dataset_id):
+    def token_usage(user_id) -> dict:
+        used, limit = store.tokens_this_month(user_id), config.MONTHLY_TOKEN_LIMIT
+        first = datetime.now(timezone.utc).date().replace(day=1)
+        resets_on = (first + timedelta(days=32)).replace(day=1)
+        return {"used": used, "limit": limit, "remaining": max(limit - used, 0),
+                "resets_on": resets_on.isoformat()}
+
+    def over_limit(user_id, needed=1) -> str | None:
+        """A message for the user if `needed` tokens do not fit this month's allowance."""
+        usage = token_usage(user_id)
+        if needed <= usage["remaining"]:
+            return None
+        return (f"Not enough tokens: this needs {needed:,} and you have {usage['remaining']:,} "
+                f"left. Your allowance resets on {usage['resets_on']}.")
+
+    def run_analysis(user_id, dataset_id):
         try:
             pairs = store.review_texts(dataset_id)
             if not pairs:
                 return  # deleted while queued
             ids, texts = zip(*pairs)
+            tokens = engine.count_tokens(list(texts))
+            problem = over_limit(user_id, tokens)
+            if problem:
+                store.fail_dataset(dataset_id, problem)
+                return
             results = engine.analyze(list(texts),
                                      lambda f: store.set_progress(dataset_id, f * 0.99))
-            store.save_results(dataset_id, ids, results)
+            store.save_results(user_id, dataset_id, ids, results, tokens)
         except Exception:
             log.exception("Analysis of dataset %s failed", dataset_id)
             store.fail_dataset(dataset_id, "Analysis failed. See the API server log for details.")
@@ -154,6 +174,11 @@ def create_app(db_path=None, engine=None) -> Flask:
         store.revoke_token(g.token)
         return "", 204
 
+    @app.get("/api/usage")
+    @login_required
+    def usage():
+        return jsonify(usage=token_usage(g.user["id"]))
+
     # --- analysis -------------------------------------------------------
     @app.post("/api/analyze")
     @login_required
@@ -163,8 +188,14 @@ def create_app(db_path=None, engine=None) -> Flask:
         if (not isinstance(texts, list) or not 1 <= len(texts) <= 50
                 or not all(isinstance(t, str) and t.strip() for t in texts)):
             raise ApiError("'texts' must be a list of 1 to 50 non-empty strings.")
-        results = engine.analyze([t[:5000] for t in texts])
-        return jsonify(results=[{"text": t, **r} for t, r in zip(texts, results)])
+        shortened = [t[:MAX_TEXT_CHARS] for t in texts]
+        tokens = engine.count_tokens(shortened)
+        problem = over_limit(g.user["id"], tokens)
+        if problem:
+            raise ApiError(problem, 429)
+        results = engine.analyze(shortened)
+        store.add_tokens(g.user["id"], tokens)
+        return jsonify(tokens_used=tokens, results=[{"text": t, **r} for t, r in zip(texts, results)])
 
     @app.get("/api/datasets")
     @login_required
@@ -177,12 +208,17 @@ def create_app(db_path=None, engine=None) -> Flask:
         file = request.files.get("file")
         if file is None or not file.filename:
             raise ApiError("Attach a file in the 'file' field.")
+        # The exact count needs the tokenizer, so the worker checks that; this only
+        # turns away accounts with nothing left.
+        problem = over_limit(g.user["id"])
+        if problem:
+            raise ApiError(problem, 429)
         frame = read_table(file.read(), file.filename)
         mapping = {f: request.form[f"{f}_column"] for f in FIELDS if f"{f}_column" in request.form}
         reviews, skipped = extract_reviews(frame, mapping, config.MAX_REVIEWS)
         name = (request.form.get("name", "").strip() or file.filename)[:120]
         dataset = store.create_dataset(g.user["id"], name, reviews, skipped)
-        jobs.submit(run_analysis, dataset["id"])
+        jobs.submit(run_analysis, g.user["id"], dataset["id"])
         return jsonify(dataset=dataset), 202
 
     @app.get("/api/datasets/<int:dataset_id>")
